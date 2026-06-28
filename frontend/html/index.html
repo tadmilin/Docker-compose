@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Task Manager</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Segoe UI', system-ui, sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+      min-height: 100vh;
+      padding: 2rem 1rem;
+    }
+
+    .container { max-width: 720px; margin: 0 auto; }
+
+    h1 {
+      font-size: 2rem;
+      font-weight: 700;
+      color: #38bdf8;
+      margin-bottom: 0.25rem;
+    }
+
+    .subtitle { color: #64748b; font-size: 0.9rem; margin-bottom: 2rem; }
+
+    .badge {
+      display: inline-block;
+      font-size: 0.7rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      margin-left: 8px;
+      font-weight: 600;
+    }
+    .badge-cache { background: #7c3aed; color: #e9d5ff; }
+    .badge-db    { background: #0369a1; color: #bae6fd; }
+
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 1.5rem;
+      margin-bottom: 1.5rem;
+    }
+
+    .card h2 { font-size: 1rem; color: #94a3b8; margin-bottom: 1rem; }
+
+    .form-row { display: flex; gap: 0.75rem; flex-wrap: wrap; }
+
+    input[type="text"] {
+      flex: 1;
+      min-width: 160px;
+      background: #0f172a;
+      border: 1px solid #475569;
+      border-radius: 8px;
+      color: #e2e8f0;
+      padding: 0.6rem 1rem;
+      font-size: 0.95rem;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+    input[type="text"]:focus { border-color: #38bdf8; }
+
+    button {
+      cursor: pointer;
+      border: none;
+      border-radius: 8px;
+      padding: 0.6rem 1.2rem;
+      font-size: 0.9rem;
+      font-weight: 600;
+      transition: opacity 0.15s;
+    }
+    button:hover { opacity: 0.85; }
+
+    .btn-add    { background: #0284c7; color: #fff; }
+    .btn-done   { background: #16a34a; color: #fff; padding: 0.35rem 0.75rem; font-size: 0.8rem; }
+    .btn-undo   { background: #92400e; color: #fef3c7; padding: 0.35rem 0.75rem; font-size: 0.8rem; }
+    .btn-delete { background: #be123c; color: #fff; padding: 0.35rem 0.75rem; font-size: 0.8rem; }
+
+    #source-indicator { margin-bottom: 1rem; font-size: 0.85rem; color: #64748b; }
+
+    .task-list { list-style: none; display: flex; flex-direction: column; gap: 0.75rem; }
+
+    .task-item {
+      background: #0f172a;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 0.85rem 1rem;
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      transition: border-color 0.2s;
+    }
+    .task-item:hover { border-color: #475569; }
+    .task-item.done .task-title { text-decoration: line-through; color: #64748b; }
+
+    .task-title { flex: 1; font-size: 0.95rem; }
+    .task-desc  { font-size: 0.8rem; color: #64748b; }
+    .task-meta  { font-size: 0.75rem; color: #475569; white-space: nowrap; }
+
+    .task-actions { display: flex; gap: 0.4rem; }
+
+    .empty { color: #475569; text-align: center; padding: 2rem 0; }
+
+    .error { color: #f87171; margin-top: 0.5rem; font-size: 0.85rem; }
+
+    #loading { text-align: center; color: #64748b; padding: 2rem; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Task Manager</h1>
+    <p class="subtitle">FastAPI + PostgreSQL + Redis + Nginx · Docker Compose Demo</p>
+
+    <div class="card">
+      <h2>เพิ่ม Task ใหม่</h2>
+      <div class="form-row">
+        <input type="text" id="inp-title" placeholder="ชื่อ task..." />
+        <input type="text" id="inp-desc"  placeholder="รายละเอียด (ถ้ามี)" />
+        <button class="btn-add" onclick="addTask()">+ เพิ่ม</button>
+      </div>
+      <div id="form-error" class="error"></div>
+    </div>
+
+    <div class="card">
+      <h2>รายการ Tasks <span id="source-badge"></span></h2>
+      <div id="loading">กำลังโหลด...</div>
+      <ul class="task-list" id="task-list" style="display:none"></ul>
+      <div class="empty" id="empty-msg" style="display:none">ยังไม่มี task — ลองเพิ่มดูสิ!</div>
+    </div>
+  </div>
+
+  <script>
+    async function apiFetch(path, opts = {}) {
+      const res = await fetch(path, {
+        headers: { 'Content-Type': 'application/json' },
+        ...opts,
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${res.status}`);
+      }
+      return res.json();
+    }
+
+    async function loadTasks() {
+      try {
+        const result = await apiFetch('/api/tasks');
+        renderTasks(result.data, result.source);
+      } catch (e) {
+        document.getElementById('loading').textContent = 'โหลดไม่ได้: ' + e.message;
+      }
+    }
+
+    function renderTasks(tasks, source) {
+      const list = document.getElementById('task-list');
+      const empty = document.getElementById('empty-msg');
+      const loading = document.getElementById('loading');
+      const badge = document.getElementById('source-badge');
+
+      loading.style.display = 'none';
+
+      badge.innerHTML = source === 'cache'
+        ? '<span class="badge badge-cache">Redis cache</span>'
+        : '<span class="badge badge-db">PostgreSQL</span>';
+
+      if (!tasks.length) {
+        list.style.display = 'none';
+        empty.style.display = 'block';
+        return;
+      }
+
+      empty.style.display = 'none';
+      list.style.display = 'flex';
+      list.innerHTML = tasks.map(t => `
+        <li class="task-item ${t.done ? 'done' : ''}" id="task-${t.id}">
+          <div style="flex:1">
+            <div class="task-title">${esc(t.title)}</div>
+            ${t.description ? `<div class="task-desc">${esc(t.description)}</div>` : ''}
+          </div>
+          <div class="task-meta">${new Date(t.created_at).toLocaleString('th-TH')}</div>
+          <div class="task-actions">
+            ${t.done
+              ? `<button class="btn-undo"   onclick="toggleDone(${t.id}, '${esc(t.title)}', '${esc(t.description)}', false)">ยกเลิก</button>`
+              : `<button class="btn-done"   onclick="toggleDone(${t.id}, '${esc(t.title)}', '${esc(t.description)}', true)">เสร็จ</button>`}
+            <button class="btn-delete" onclick="deleteTask(${t.id})">ลบ</button>
+          </div>
+        </li>
+      `).join('');
+    }
+
+    function esc(s) {
+      return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+
+    async function addTask() {
+      const title = document.getElementById('inp-title').value.trim();
+      const desc  = document.getElementById('inp-desc').value.trim();
+      const errEl = document.getElementById('form-error');
+
+      if (!title) { errEl.textContent = 'กรุณาระบุชื่อ task'; return; }
+      errEl.textContent = '';
+
+      try {
+        await apiFetch('/api/tasks', {
+          method: 'POST',
+          body: JSON.stringify({ title, description: desc }),
+        });
+        document.getElementById('inp-title').value = '';
+        document.getElementById('inp-desc').value  = '';
+        await loadTasks();
+      } catch (e) {
+        errEl.textContent = 'เกิดข้อผิดพลาด: ' + e.message;
+      }
+    }
+
+    async function toggleDone(id, title, description, done) {
+      try {
+        await apiFetch(`/api/tasks/${id}`, {
+          method: 'PUT',
+          body: JSON.stringify({ title, description, done }),
+        });
+        await loadTasks();
+      } catch (e) {
+        alert('อัปเดตไม่ได้: ' + e.message);
+      }
+    }
+
+    async function deleteTask(id) {
+      if (!confirm('ลบ task นี้?')) return;
+      try {
+        await apiFetch(`/api/tasks/${id}`, { method: 'DELETE' });
+        await loadTasks();
+      } catch (e) {
+        alert('ลบไม่ได้: ' + e.message);
+      }
+    }
+
+    loadTasks();
+  </script>
+</body>
+</html>
